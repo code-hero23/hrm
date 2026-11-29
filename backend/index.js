@@ -365,18 +365,18 @@ app.post('/api/backups/create', requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
-app.get('/api/backups/:fileName/download', requireAuth, (req, res) => {
-  const filePath = path.join(backupsDir, req.params.fileName);
-  if (!fs.existsSync(filePath)) {
+app.get('/api/backups/:fileName/download', requireAuth, requireAdmin, (req, res) => {
+  const filePath = getSafeBackupPath(req.params.fileName);
+  if (!filePath || !fs.existsSync(filePath)) {
     return res.status(404).json({ error: 'Backup file not found' });
   }
 
   res.download(filePath);
 });
 
-app.get('/api/backups/:fileName/json', requireAuth, (req, res) => {
-  const filePath = path.join(backupsDir, req.params.fileName);
-  if (!fs.existsSync(filePath)) {
+app.get('/api/backups/:fileName/json', requireAuth, requireAdmin, (req, res) => {
+  const filePath = getSafeBackupPath(req.params.fileName);
+  if (!filePath || !fs.existsSync(filePath)) {
     return res.status(404).json({ error: 'Backup file not found' });
   }
 
@@ -388,10 +388,10 @@ app.get('/api/backups/:fileName/json', requireAuth, (req, res) => {
   }
 });
 
-app.post('/api/backups/:fileName/restore', requireAuth, async (req, res) => {
+app.post('/api/backups/:fileName/restore', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const filePath = path.join(backupsDir, req.params.fileName);
-    if (!fs.existsSync(filePath)) {
+    const filePath = getSafeBackupPath(req.params.fileName);
+    if (!filePath || !fs.existsSync(filePath)) {
       return res.status(404).json({ error: 'Backup file not found' });
     }
 
@@ -968,18 +968,47 @@ app.put('/api/employees/:id', requireAuth, upload, (req, res) => {
   });
 });
 
-app.patch('/api/employees/:id', requireAuth, (req, res) => {
-  const data = req.body;
-  const fields = Object.keys(data);
-  if (fields.length === 0) return res.status(400).json({ error: 'No fields to update' });
+// Allowed column whitelist for dynamic PATCH /api/employees/:id to prevent Blind SQL Injection via JSON keys
+const ALLOWED_EMPLOYEE_PATCH_FIELDS = new Set([
+  'status', 'file_no', 'full_name', 'father_mother_name', 'dob', 'gender', 'contact_number', 'blood_group',
+  'personal_email', 'marital_status', 'present_address', 'permanent_address', 'photo_path',
+  'employee_id', 'department', 'designation', 'date_of_joining', 'official_joining_date', 'work_location', 'reporting_manager',
+  'pan_number', 'aadhaar_number', 'other_id', 'emergency_contact_name', 'emergency_contact_relationship', 'emergency_contact_number',
+  'father_husband_number', 'mother_wife_number', 'alternate_number', 'account_holder_name', 'account_number',
+  'bank_name', 'ifsc_code', 'branch', 'bank_passbook_path', 'pan_card_path', 'aadhaar_card_path', 'educational_certificate_path',
+  'documents_submitted', 'education_qualification', 'year_of_passing', 'institute', 'previous_employment',
+  'office_sim', 'office_sim_date', 'laptop_system', 'laptop_system_date', 'official_email_crm', 'official_email_crm_date',
+  'asset_crm', 'asset_peopledesk', 'asset_projects', 'asset_id_card', 'asset_official_mail', 'asset_offer_letter',
+  'check_sim', 'check_laptop', 'check_crm', 'check_peopledesk', 'check_projects', 'check_id_card', 'check_official_mail', 'check_offer_letter',
+  'signature_name', 'background_verification', 'lifecycle_steps',
+  'father_name', 'mother_name', 'father_mobile', 'mother_mobile', 'wedding_date',
+  'bank_passbook_back_path', 'pan_card_back_path', 'aadhaar_card_back_path', 'educational_certificate_back_path', 'resume_path'
+]);
 
-  const sets = fields.map(field => `${field} = ?`).join(', ');
-  const values = fields.map(field => {
+app.patch('/api/employees/:id', requireAuth, (req, res) => {
+  const employeeId = parseInt(req.params.id, 10);
+  if (isNaN(employeeId) || employeeId <= 0) {
+    return res.status(400).json({ error: 'Invalid employee ID' });
+  }
+
+  const data = req.body;
+  if (!data || typeof data !== 'object') {
+    return res.status(400).json({ error: 'Invalid request body' });
+  }
+
+  // Filter keys against strict whitelist to eliminate Blind SQL Injection via JSON keys
+  const validFields = Object.keys(data).filter(field => ALLOWED_EMPLOYEE_PATCH_FIELDS.has(field));
+  if (validFields.length === 0) {
+    return res.status(400).json({ error: 'No valid or permitted fields to update' });
+  }
+
+  const sets = validFields.map(field => `${field} = ?`).join(', ');
+  const values = validFields.map(field => {
     const val = data[field];
     if (typeof val === 'object' && val !== null) return JSON.stringify(val);
     return val;
   });
-  values.push(req.params.id);
+  values.push(employeeId);
 
   const query = `UPDATE employees SET ${sets} WHERE id = ?`;
   db.run(query, values, function (err) {
