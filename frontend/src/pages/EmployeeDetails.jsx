@@ -2,10 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { Printer, Download, ArrowLeft, Trash2, CheckCircle, UserCircle, Edit3, ChevronRight, FileText, LayoutDashboard, Database, ExternalLink, FileUp, Share2, Check, AlertTriangle, X } from 'lucide-react';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
 import API_BASE_URL, { getMediaUrl } from '../config';
 import LifecycleTracker from '../components/LifecycleTracker';
+import { generateEmployeePdf } from '../utils/employeePdf';
 
 const formatDate = (dateString) => {
   if (!dateString || dateString === 'N/A') return 'N/A';
@@ -101,63 +100,6 @@ const StatusDropdown = ({ currentStatus, onUpdate }) => {
       )}
     </div>
   );
-};
-
-// 1. Reusable helper to process Image OR PDF to a high-quality Canvas/Image
-const processDocToImage = async (path) => {
-  const fullUrl = getMediaUrl(path);
-  const isPdf = path.toLowerCase().endsWith('.pdf');
-
-  try {
-    if (isPdf) {
-      if (!window.pdfjsLib) {
-        const script = document.createElement('script');
-        script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
-        document.head.appendChild(script);
-        await new Promise(resolve => {
-          script.onload = () => {
-            window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-            resolve();
-          };
-        });
-      }
-
-      const loadingTask = window.pdfjsLib.getDocument(fullUrl);
-      const pdf = await loadingTask.promise;
-      const pages = [];
-
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const viewport = page.getViewport({ scale: 2.0 }); // High res
-        const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d');
-        canvas.height = viewport.height;
-        canvas.width = viewport.width;
-
-        await page.render({ canvasContext: context, viewport }).promise;
-        pages.push({ data: canvas.toDataURL('image/jpeg', 0.9), type: 'JPEG' });
-      }
-      return pages;
-    } else {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.src = fullUrl;
-      await new Promise((resolve, reject) => {
-        img.onload = resolve;
-        img.onerror = reject;
-      });
-      
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0);
-      return [{ data: canvas.toDataURL('image/jpeg', 0.9), type: 'JPEG' }];
-    }
-  } catch (err) {
-    console.error('Error processing document:', path, err);
-    return null;
-  }
 };
 
 const EmployeeDetails = ({ user }) => {
@@ -274,75 +216,7 @@ Link: ${link}
     if (generatingPdf) return;
     setGeneratingPdf(true);
     try {
-      const element = printRef.current;
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = pdf.internal.pageSize.getHeight();
-
-      // 1. Capture Main Profile (Multi-page capture)
-      const canvas = await html2canvas(element, { 
-        scale: 2, 
-        useCORS: true, 
-        logging: false,
-        backgroundColor: '#ffffff'
-      });
-      
-      const imgData = canvas.toDataURL('image/jpeg', 0.9);
-      const imgHeightInPdf = (canvas.height * pdfWidth) / canvas.width;
-      
-      let heightLeft = imgHeightInPdf;
-      let position = 0;
-      
-      pdf.addImage(imgData, 'JPEG', 0, position, pdfWidth, imgHeightInPdf);
-      heightLeft -= pdfHeight;
-      
-      while (heightLeft > 0) {
-        position -= pdfHeight; 
-        pdf.addPage();
-        pdf.addImage(imgData, 'JPEG', 0, position, pdfWidth, imgHeightInPdf);
-        heightLeft -= pdfHeight;
-      }
-
-      // 2. Append all Document Proofs (Full-page sequential append)
-      const docsToAppend = [
-        { label: 'PAN CARD (FRONT)', path: employee.pan_card_path },
-        { label: 'PAN CARD (BACK)', path: employee.pan_card_back_path },
-        { label: 'AADHAAR CARD (FRONT)', path: employee.aadhaar_card_path },
-        { label: 'AADHAAR CARD (BACK)', path: employee.aadhaar_card_back_path },
-        { label: 'BANK PASSBOOK (FRONT)', path: employee.bank_passbook_path },
-        { label: 'BANK PASSBOOK (BACK)', path: employee.bank_passbook_back_path },
-        { label: 'EDUCATIONAL CERTIFICATE (FRONT)', path: employee.educational_certificate_path },
-        { label: 'EDUCATIONAL CERTIFICATE (BACK)', path: employee.educational_certificate_back_path },
-        { label: 'RESUME / CV', path: employee.resume_path }
-      ].filter(d => d.path);
-
-      for (const doc of docsToAppend) {
-        const pages = await processDocToImage(doc.path);
-        if (pages && Array.isArray(pages)) {
-          pages.forEach((pageData, index) => {
-            pdf.addPage();
-            // Title for the document page
-            pdf.setFontSize(14);
-            pdf.setFont("helvetica", "bold");
-            const title = pages.length > 1 ? `DOCUMENT PROOF: ${doc.label} (Page ${index + 1})` : `DOCUMENT PROOF: ${doc.label}`;
-            pdf.text(title, 10, 15);
-            pdf.setDrawColor(200, 200, 200);
-            pdf.line(10, 18, 200, 18);
-
-            // Add the image (maintaining aspect ratio, fitting centered)
-            const imgProps = pdf.getImageProperties(pageData.data);
-            const ratio = Math.min((pdfWidth - 20) / imgProps.width, (pdfHeight - 40) / imgProps.height);
-            const dw = imgProps.width * ratio;
-            const dh = imgProps.height * ratio;
-            const dx = (pdfWidth - dw) / 2;
-            const dy = 30; // Start below title
-
-            pdf.addImage(pageData.data, pageData.type, dx, dy, dw, dh);
-          });
-        }
-      }
-      
-      pdf.save(`Employee_Report_${employee.full_name.replace(/\s+/g, '_')}.pdf`);
+      await generateEmployeePdf({ element: printRef.current, employee });
     } catch (err) {
       console.error('PDF Generation failed:', err);
       alert('Error creating PDF report. Please try again.');
@@ -703,14 +577,14 @@ Link: ${link}
 
       {/* Hidden PDF content */}
       <div style={{ position: 'absolute', left: '-9999px', top: 0 }}>
-        <div ref={printRef} style={{ width: '210mm', padding: '15mm', background: 'white', color: 'black', fontFamily: 'serif', fontSize: '10pt' }}>
-          <div style={{ textAlign: 'center', marginBottom: '8mm', borderBottom: '2px solid black', paddingBottom: '4mm' }}>
+        <div ref={printRef} style={{ width: '210mm', padding: '10mm 15mm', background: 'white', color: 'black', fontFamily: 'serif', fontSize: '10pt' }}>
+          <div className="pdf-section" style={{ textAlign: 'center', marginBottom: '6mm', borderBottom: '2px solid black', paddingBottom: '4mm', background: 'white' }}>
             <h1 style={{ fontSize: '22pt', margin: 0 }}>ORBIX DESIGNS PRIVATE LIMITED</h1>
             <h2 style={{ fontSize: '14pt', marginTop: '2mm', letterSpacing: '2px' }}>OFFICIAL EMPLOYEE RECORD</h2>
             <p style={{ fontSize: '8pt', marginTop: '2mm', color: '#666' }}>DB Record ID: {employee.id} | System Entry: {new Date(employee.created_at).toLocaleString()}</p>
           </div>
           
-          <div style={{ display: 'flex', gap: '10mm', marginBottom: '8mm' }}>
+          <div className="pdf-section" style={{ display: 'flex', gap: '10mm', marginBottom: '6mm', background: 'white' }}>
             <div style={{ flex: 1 }}>
               <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>I. PERSONAL INFORMATION</h3>
               <p><strong>Full Name:</strong> {employee.full_name}</p>
@@ -726,14 +600,14 @@ Link: ${link}
             </div>
               <div style={{ width: '40mm', textAlign: 'right' }}>
                {employee.photo_path ? (
-                 <img src={getMediaUrl(employee.photo_path)} crossOrigin="anonymous" style={{ width: '35mm', height: '45mm', border: '1px solid black', objectFit: 'cover' }} />
+                 <img src={getMediaUrl(employee.photo_path)} data-media-path={employee.photo_path} crossOrigin="anonymous" style={{ width: '35mm', height: '45mm', border: '1px solid black', objectFit: 'cover' }} />
                ) : (
                  <div style={{ width: '35mm', height: '45mm', border: '1px solid black', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '8pt' }}>NO PHOTO</div>
                )}
             </div>
           </div>
 
-          <div style={{ marginBottom: '6mm' }}>
+          <div className="pdf-section" style={{ marginBottom: '6mm', background: 'white' }}>
             <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>II. EMPLOYMENT DETAILS</h3>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10pt' }}>
               <tbody>
@@ -760,7 +634,7 @@ Link: ${link}
             </table>
           </div>
 
-          <div style={{ marginBottom: '6mm' }}>
+          <div className="pdf-section" style={{ marginBottom: '6mm', background: 'white' }}>
             <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>III. IDENTIFICATION & EMERGENCY CONTACT</h3>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '2mm', marginBottom: '2mm' }}>
               <p><strong>PAN Number:</strong> {employee.pan_number}</p>
@@ -776,40 +650,43 @@ Link: ${link}
               </div>
             </div>
             {employee.documents_passwords && (
-              <p style={{ marginTop: '2mm', fontSize: '9pt', color: '#dc2626' }}><strong>⚠️ Document Passwords:</strong> {employee.documents_passwords}</p>
+              <p style={{ marginTop: '2mm', fontSize: '9pt', color: '#dc2626' }}><strong>Document Passwords:</strong> {employee.documents_passwords}</p>
             )}
           </div>
 
-          <div style={{ marginBottom: '6mm' }}>
+          <div className="pdf-section" style={{ marginBottom: '6mm', background: 'white' }}>
             <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>IV. BANK & EDUCATION</h3>
             <p><strong>Bank Name:</strong> {employee.bank_name} &nbsp;&nbsp; <strong>Branch:</strong> {employee.branch}</p>
             <p><strong>A/C Holder:</strong> {employee.account_holder_name} &nbsp;&nbsp; <strong>A/C No:</strong> {employee.account_number} &nbsp;&nbsp; <strong>IFSC:</strong> {employee.ifsc_code}</p>
             <p style={{ marginTop: '2mm' }}><strong>Education:</strong> {employee.education_qualification} ({employee.year_of_passing}) - {employee.institute}</p>
           </div>
 
-          <div style={{ marginBottom: '6mm' }}>
-            {!isNA(employee.office_sim) && <p><strong>{employee.check_sim === 1 ? '✓ ' : '☐ '}Office SIM:</strong> {employee.office_sim} {!isNA(employee.office_sim_date) && `(${formatDate(employee.office_sim_date)})`}</p>}
-            {!isNA(employee.laptop_system) && <p><strong>{employee.check_laptop === 1 ? '✓ ' : '☐ '}Laptop/System:</strong> {employee.laptop_system} {!isNA(employee.laptop_system_date) && `(${formatDate(employee.laptop_system_date)})`}</p>}
+          <div className="pdf-section" style={{ marginBottom: '6mm', background: 'white' }}>
+            <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>V. OFFICE ASSETS & IT SYSTEMS</h3>
+            {!isNA(employee.office_sim) && <p><strong>{employee.check_sim === 1 ? '[✓] ' : '[ ] '}Office SIM:</strong> {employee.office_sim} {!isNA(employee.office_sim_date) && `(${formatDate(employee.office_sim_date)})`}</p>}
+            {!isNA(employee.laptop_system) && <p><strong>{employee.check_laptop === 1 ? '[✓] ' : '[ ] '}Laptop/System:</strong> {employee.laptop_system} {!isNA(employee.laptop_system_date) && `(${formatDate(employee.laptop_system_date)})`}</p>}
             {!isNA(employee.official_email_crm) && <p><strong>Official Email/CRM:</strong> {employee.official_email_crm} {!isNA(employee.official_email_crm_date) && `(${employee.official_email_crm_date})`}</p>}
-            {!isNA(employee.asset_official_mail) && <p><strong>{employee.check_official_mail === 1 ? '✓ ' : '☐ '}Official Mail ID:</strong> {employee.asset_official_mail}</p>}
+            {!isNA(employee.asset_official_mail) && <p><strong>{employee.check_official_mail === 1 ? '[✓] ' : '[ ] '}Official Mail ID:</strong> {employee.asset_official_mail}</p>}
             <p>
-              {!isNA(employee.asset_crm) && <span><strong>{employee.check_crm === 1 ? '✓ ' : '☐ '}CRM (Asset):</strong> {employee.asset_crm} &nbsp;&nbsp; </span>} 
-              {!isNA(employee.asset_peopledesk) && <span><strong>{employee.check_peopledesk === 1 ? '✓ ' : '☐ '}Peopledesk:</strong> {employee.asset_peopledesk}</span>}
+              {!isNA(employee.asset_crm) && <span><strong>{employee.check_crm === 1 ? '[✓] ' : '[ ] '}CRM (Asset):</strong> {employee.asset_crm} &nbsp;&nbsp; </span>} 
+              {!isNA(employee.asset_peopledesk) && <span><strong>{employee.check_peopledesk === 1 ? '[✓] ' : '[ ] '}Peopledesk:</strong> {employee.asset_peopledesk}</span>}
             </p>
             <p>
-              {!isNA(employee.asset_projects) && <span><strong>{employee.check_projects === 1 ? '✓ ' : '☐ '}Projects:</strong> {employee.asset_projects} &nbsp;&nbsp; </span>} 
-              {!isNA(employee.asset_id_card) && <span><strong>{employee.check_id_card === 1 ? '✓ ' : '☐ '}ID Card:</strong> {employee.asset_id_card}</span>}
+              {!isNA(employee.asset_projects) && <span><strong>{employee.check_projects === 1 ? '[✓] ' : '[ ] '}Projects:</strong> {employee.asset_projects} &nbsp;&nbsp; </span>} 
+              {!isNA(employee.asset_id_card) && <span><strong>{employee.check_id_card === 1 ? '[✓] ' : '[ ] '}ID Card:</strong> {employee.asset_id_card}</span>}
             </p>
-            {!isNA(employee.asset_offer_letter) && <p><strong>{employee.check_offer_letter === 1 ? '✓ ' : '☐ '}Offer Letter:</strong> {employee.asset_offer_letter}</p>}
+            {!isNA(employee.asset_offer_letter) && <p><strong>{employee.check_offer_letter === 1 ? '[✓] ' : '[ ] '}Offer Letter:</strong> {employee.asset_offer_letter}</p>}
           </div>
 
-          <div style={{ marginBottom: '6mm' }}>
+          <div className="pdf-section" style={{ marginBottom: '6mm', background: 'white' }}>
             <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>VI. SUBMITTED DOCUMENTS</h3>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '2mm' }}>
               {(() => {
                 try {
                   const docs = JSON.parse(employee.documents_submitted || '{}');
-                  return Object.entries(docs).map(([key, value]) => (
+                  const entries = Object.entries(docs);
+                  if (!entries.length) return <div>No document checklist recorded.</div>;
+                  return entries.map(([key, value]) => (
                     <div key={key}>• {key.replace(/_/g, ' ').toUpperCase()}: {value ? 'YES' : 'NO'}</div>
                   ));
                 } catch (e) { return <div>No document information available.</div>; }
@@ -817,7 +694,7 @@ Link: ${link}
             </div>
           </div>
 
-          <div style={{ marginBottom: '6mm' }}>
+          <div className="pdf-section" style={{ marginBottom: '6mm', background: 'white' }}>
             <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>VII. PREVIOUS EMPLOYMENT</h3>
             <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #eee' }}>
               <thead>
@@ -845,7 +722,7 @@ Link: ${link}
             </table>
           </div>
 
-          <div style={{ marginBottom: '6mm' }}>
+          <div className="pdf-section" style={{ marginBottom: '6mm', background: 'white' }}>
             <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>VIII. BACKGROUND VERIFICATION</h3>
             {(() => {
               try {
@@ -870,8 +747,31 @@ Link: ${link}
             })()}
           </div>
 
-          <div style={{ pageBreakBefore: 'always', marginTop: '10mm' }}>
-            <h3 style={{ borderBottom: '2px solid black', paddingBottom: '2mm', fontSize: '14pt', margin: '10mm 0 5mm' }}>IX. DECLARATION & CONSENT</h3>
+          <div className="pdf-section" style={{ marginBottom: '6mm', background: 'white' }}>
+            <h3 style={{ borderBottom: '1px solid #ccc', paddingBottom: '1mm', fontSize: '12pt' }}>IX. ONBOARDING LIFECYCLE CHECKLIST</h3>
+            {(() => {
+              try {
+                const steps = employee.lifecycle_steps ? (typeof employee.lifecycle_steps === 'string' ? JSON.parse(employee.lifecycle_steps) : employee.lifecycle_steps) : [];
+                if (!steps.length) return <p style={{ fontSize: '9pt', color: '#666' }}>No lifecycle steps recorded.</p>;
+                const doneCount = steps.filter(s => s.done).length;
+                return (
+                  <div style={{ fontSize: '8.5pt' }}>
+                    <p style={{ marginBottom: '2mm' }}><strong>Completion:</strong> {doneCount} / {steps.length} ({Math.round((doneCount / steps.length) * 100)}%)</p>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5mm' }}>
+                      {steps.map((s, idx) => (
+                        <div key={idx}>
+                          {s.done ? '[✓] ' : '[ ] '}{s.title || s.label || s.name || `Step ${idx + 1}`}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              } catch (e) { return <p style={{ fontSize: '9pt' }}>No lifecycle steps recorded.</p>; }
+            })()}
+          </div>
+
+          <div className="pdf-section" data-page-break="true" style={{ marginTop: '4mm', background: 'white' }}>
+            <h3 style={{ borderBottom: '2px solid black', paddingBottom: '2mm', fontSize: '14pt', margin: '0 0 5mm' }}>X. DECLARATION & CONSENT</h3>
             <div style={{ fontSize: '8pt', textAlign: 'justify', lineHeight: '1.4' }}>
               <p>I, <strong>{employee.full_name}</strong>, residing at <strong>{employee.present_address}</strong>, hereby give my free, voluntary, specific, informed, and unconditional consent to ORBIX DESIGNS PRIVATE LIMITED for the purposes of employment, verification of documents, and data collection/processing.</p>
               
@@ -894,10 +794,9 @@ Link: ${link}
                 </div>
               </div>
             </div>
-          </div>
-
-          <div style={{ marginTop: '10mm', textAlign: 'center', borderTop: '1px solid #eee', paddingTop: '5mm' }}>
-            <p style={{ fontSize: '8pt', color: '#94a3b8' }}>End of Official Employee Record</p>
+            <div style={{ marginTop: '8mm', textAlign: 'center', borderTop: '1px solid #eee', paddingTop: '4mm' }}>
+              <p style={{ fontSize: '8pt', color: '#94a3b8' }}>End of Official Employee Record</p>
+            </div>
           </div>
         </div>
       </div>
