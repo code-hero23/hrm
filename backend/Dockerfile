@@ -1,8 +1,9 @@
 # Use Node.js LTS
 FROM node:20-slim
 
-# Install build dependencies for native modules (sqlite3) and libheif-examples for HEIC->JPEG conversion
-RUN apt-get update && apt-get install -y python3 make g++ libheif-examples && rm -rf /var/lib/apt/lists/*
+# Install build dependencies, libheif-examples, and Python pillow-heif for complete iOS HEIC/HEIF decoding
+RUN apt-get update && apt-get install -y python3 python3-venv make g++ libheif-examples && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/heic-venv && /opt/heic-venv/bin/pip install --no-cache-dir Pillow pillow-heif
 
 # Create app directory
 WORKDIR /usr/src/app

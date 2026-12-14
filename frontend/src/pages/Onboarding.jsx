@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import axios from 'axios';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronRight, ChevronLeft, Save, Upload } from 'lucide-react';
@@ -294,9 +294,13 @@ const Onboarding = ({ isPublic }) => {
             <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
               <label className="btn" style={{ background: '#f1f5f9', border: '1px dashed #cbd5e1' }}>
                 <Upload size={18} style={{ marginRight: '0.5rem' }} /> Choose Image
-                <input type="file" hidden onChange={handlePhotoChange} accept="image/*" />
+                <input type="file" hidden onChange={handlePhotoChange} accept="image/*,.heic,.heif" />
               </label>
-              {photoPreview && <img src={photoPreview} style={{ width: '80px', height: '100px', objectFit: 'cover', borderRadius: '4px' }} alt="" />}
+              {photoPreview && (
+                photo && /\.(heic|heif)$/i.test(photo.name)
+                  ? <span style={{ fontSize: '0.75rem', color: '#22c55e' }}>Selected HEIC: {photo.name} (auto-converts to JPEG on submit)</span>
+                  : <img src={photoPreview} style={{ width: '80px', height: '100px', objectFit: 'cover', borderRadius: '4px' }} alt="" />
+              )}
             </div>
           </div>
         </div>
@@ -417,55 +421,55 @@ const Onboarding = ({ isPublic }) => {
             {/* Bank Passbook */}
             <div className="form-group">
               <label>BANK PASSBOOK (FRONT) <span style={{color:'#ef4444'}}>*</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'bank_passbook')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'bank_passbook')} accept="image/*,.heic,.heif,.pdf" />
               {docs.bank_passbook && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.bank_passbook.name}</p>}
             </div>
             <div className="form-group">
               <label>BANK PASSBOOK (BACK) <span style={{color:'var(--text-dim)', fontSize:'0.7rem'}}>(OPTIONAL)</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'bank_passbook_back')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'bank_passbook_back')} accept="image/*,.heic,.heif,.pdf" />
               {docs.bank_passbook_back && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.bank_passbook_back.name}</p>}
             </div>
 
             {/* PAN Card */}
             <div className="form-group">
               <label>PAN CARD (FRONT) <span style={{color:'#ef4444'}}>*</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'pan_card')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'pan_card')} accept="image/*,.heic,.heif,.pdf" />
               {docs.pan_card && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.pan_card.name}</p>}
             </div>
             <div className="form-group">
               <label>PAN CARD (BACK) <span style={{color:'var(--text-dim)', fontSize:'0.7rem'}}>(OPTIONAL)</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'pan_card_back')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'pan_card_back')} accept="image/*,.heic,.heif,.pdf" />
               {docs.pan_card_back && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.pan_card_back.name}</p>}
             </div>
 
             {/* Aadhaar Card */}
             <div className="form-group">
               <label>AADHAAR CARD (FRONT) <span style={{color:'#ef4444'}}>*</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'aadhaar_card')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'aadhaar_card')} accept="image/*,.heic,.heif,.pdf" />
               {docs.aadhaar_card && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.aadhaar_card.name}</p>}
             </div>
             <div className="form-group">
               <label>AADHAAR CARD (BACK) <span style={{color:'var(--text-dim)', fontSize:'0.7rem'}}>(OPTIONAL)</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'aadhaar_card_back')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'aadhaar_card_back')} accept="image/*,.heic,.heif,.pdf" />
               {docs.aadhaar_card_back && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.aadhaar_card_back.name}</p>}
             </div>
 
             {/* Educational Certificate */}
             <div className="form-group">
               <label>EDUCATIONAL CERTIFICATE (FRONT) <span style={{color:'#ef4444'}}>*</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'educational_certificate')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'educational_certificate')} accept="image/*,.heic,.heif,.pdf" />
               {docs.educational_certificate && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.educational_certificate.name}</p>}
             </div>
             <div className="form-group">
               <label>EDUCATIONAL CERTIFICATE (BACK) <span style={{color:'var(--text-dim)', fontSize:'0.7rem'}}>(OPTIONAL)</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'educational_certificate_back')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'educational_certificate_back')} accept="image/*,.heic,.heif,.pdf" />
               {docs.educational_certificate_back && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.educational_certificate_back.name}</p>}
             </div>
 
             {/* Resume / CV */}
             <div className="form-group">
               <label>RESUME / CV <span style={{color:'#ef4444'}}>*</span></label>
-              <input type="file" onChange={(e) => handleFileChange(e, 'resume')} accept="image/*,.pdf" />
+              <input type="file" onChange={(e) => handleFileChange(e, 'resume')} accept="image/*,.heic,.heif,.pdf" />
               {docs.resume && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs.resume.name}</p>}
             </div>
           </div>

@@ -6,6 +6,7 @@ services:
       - "5018:5018"
     volumes:
       - ./backend/uploads:/usr/src/app/uploads
+      - ./backend/uploads_originals:/usr/src/app/uploads_originals
       - ./backend/data:/usr/src/app/data
       - ./backend/backups:/usr/src/app/backups
     environment:

@@ -3,6 +3,7 @@ npm-debug.log
 .env
 data/
 uploads/
+uploads_originals/
 backups/
 *.sqlite
 *.sqlite-wal

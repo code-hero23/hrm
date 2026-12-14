@@ -591,7 +591,17 @@ const EditEmployee = ({ isPublicEdit = false }) => {
             <label>PHOTO (PASSPORT SIZE) <span style={{color:'#ef4444'}}>*</span></label>
             <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
               <div style={{ width: '120px', height: '140px', borderRadius: '12px', background: 'rgba(255,255,255,0.02)', overflow: 'hidden', border: '1px solid var(--glass-border)' }}>
-                  {photoPreview ? <img src={photoPreview} style={{ width: '100%', height: '100%', objectFit: 'cover' }} alt="" /> : (formData.photo_path ? <img src={getMediaUrl(formData.photo_path, editToken)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} alt="" /> : <div style={{width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center', color:'#444'}}><UserCircle size={48} /></div>)}
+                  {photo && /\.(heic|heif)$/i.test(photo.name) ? (
+                    <div style={{width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center', textAlign:'center', padding:'0.5rem', fontSize:'0.7rem', color:'#22c55e'}}>
+                      HEIC selected (converts on save)
+                    </div>
+                  ) : photoPreview ? (
+                    <img src={photoPreview} style={{ width: '100%', height: '100%', objectFit: 'cover' }} alt="" />
+                  ) : formData.photo_path ? (
+                    <img src={getMediaUrl(formData.photo_path, editToken)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} alt="" />
+                  ) : (
+                    <div style={{width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center', color:'#444'}}><UserCircle size={48} /></div>
+                  )}
                 </div>
                 <div style={{flex:1}}>
                   <p style={{background: 'rgba(59, 130, 246, 0.1)', color: '#60a5fa', padding: '0.75rem', borderRadius: '8px', fontSize: '0.75rem', marginBottom: '1rem', border: '1px solid rgba(59, 130, 246, 0.2)'}}>
@@ -599,7 +609,7 @@ const EditEmployee = ({ isPublicEdit = false }) => {
                   </p>
                   <label className="btn btn-secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
                     <Upload size={16} /> Change Photo
-                    <input type="file" hidden onChange={handlePhotoChange} accept="image/*" />
+                    <input type="file" hidden onChange={handlePhotoChange} accept="image/*,.heic,.heif" />
                   </label>
                 </div>
             </div>
@@ -849,7 +859,7 @@ const EditEmployee = ({ isPublicEdit = false }) => {
               <div className="form-group" key={doc.name}>
                 <label>{doc.label} {doc.required ? <span style={{color:'#ef4444'}}>*</span> : <span style={{color:'var(--text-dim)', fontSize:'0.7rem'}}>(OPTIONAL)</span>}</label>
                 <div style={{display:'flex', gap:'1rem', alignItems:'center'}}>
-                  <input type="file" onChange={(e) => handleFileChange(e, doc.name)} accept="image/*,.pdf" style={{fontSize:'0.7rem'}} required={doc.required && !doc.path} />
+                  <input type="file" onChange={(e) => handleFileChange(e, doc.name)} accept="image/*,.heic,.heif,.pdf" style={{fontSize:'0.7rem'}} required={doc.required && !doc.path} />
                   {doc.path && !docs[doc.name] && <a href={getMediaUrl(doc.path, editToken)} target="_blank" rel="noreferrer" style={{fontSize:'0.7rem', color:'#60a5fa'}}>View Existing</a>}
                 </div>
                 {docs[doc.name] && <p style={{fontSize:'0.7rem', color:'#22c55e'}}>Selected: {docs[doc.name].name}</p>}

@@ -15,6 +15,7 @@ backend/data/
 backend/database.sqlite
 backend/uploads/*
 !backend/uploads/.gitkeep
+backend/uploads_originals/
 
 # Build Artifacts
 dist/

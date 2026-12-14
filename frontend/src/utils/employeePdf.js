@@ -26,31 +26,6 @@ const ensurePdfJs = async () => {
   });
 };
 
-const ensureHeicDecoder = async () => {
-  if (!window.HeicTo) {
-    try {
-      const script = document.createElement('script');
-      script.src = 'https://cdn.jsdelivr.net/npm/heic-to@1.5.2/dist/iife/heic-to.js';
-      document.head.appendChild(script);
-      await new Promise((resolve, reject) => {
-        script.onload = resolve;
-        script.onerror = reject;
-      });
-    } catch (e) {
-      console.warn('heic-to CDN load failed, will try fallback:', e);
-    }
-  }
-  if (!window.HeicTo && !window.heic2any) {
-    const script = document.createElement('script');
-    script.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
-    document.head.appendChild(script);
-    await new Promise((resolve, reject) => {
-      script.onload = resolve;
-      script.onerror = reject;
-    });
-  }
-};
-
 const detectStandardImageMime = (bytes) => {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return 'image/jpeg';
@@ -80,56 +55,18 @@ const detectStandardImageMime = (bytes) => {
   return null;
 };
 
-const isHeicBytes = (bytes, path, contentType) => {
-  // Never treat actual JPEG/PNG/WebP bytes as HEIC even if filename ends with .heic
-  if (detectStandardImageMime(bytes)) {
-    return false;
+const extractAxiosErrorMessage = (err) => {
+  if (err?.response?.data instanceof ArrayBuffer) {
+    try {
+      const text = new TextDecoder().decode(new Uint8Array(err.response.data));
+      const parsed = JSON.parse(text);
+      if (parsed?.error) return parsed.error;
+    } catch (e) {}
   }
-  // Check ISO BMFF 'ftypheic' / 'ftypheix' / 'ftypmif1' signature
-  if (bytes.length >= 12) {
-    const brand = String.fromCharCode(
-      bytes[4], bytes[5], bytes[6], bytes[7],
-      bytes[8], bytes[9], bytes[10], bytes[11]
-    );
-    if (brand.startsWith('ftyphei') || brand.startsWith('ftypmif1') || brand.startsWith('ftypmsf1')) {
-      return true;
-    }
-  }
-  const lowerPath = path.toLowerCase();
-  return (
-    lowerPath.endsWith('.heic') ||
-    lowerPath.endsWith('.heif') ||
-    contentType.includes('heic') ||
-    contentType.includes('heif')
-  );
-};
-
-const bytesToImageBlob = async (bytes, path, contentType) => {
-  const standardMime = detectStandardImageMime(bytes);
-  if (standardMime) {
-    return new Blob([bytes], { type: standardMime });
-  }
-  if (isHeicBytes(bytes, path, contentType)) {
-    await ensureHeicDecoder();
-    const rawBlob = new Blob([bytes], { type: 'image/heic' });
-    if (window.HeicTo?.heicTo) {
-      return await window.HeicTo.heicTo({
-        blob: rawBlob,
-        type: 'image/jpeg',
-        quality: 0.9
-      });
-    }
-    if (window.heic2any) {
-      const converted = await window.heic2any({
-        blob: rawBlob,
-        toType: 'image/jpeg',
-        quality: 0.9
-      });
-      return Array.isArray(converted) ? converted[0] : converted;
-    }
-  }
-  const mimeType = contentType.startsWith('image/') ? contentType : 'image/jpeg';
-  return new Blob([bytes], { type: mimeType });
+  if (err?.response?.data?.error) return err.response.data.error;
+  if (err?.message) return err.message;
+  if (err?.type) return `Image decode error (${err.type})`;
+  return 'Unable to load document';
 };
 
 export const fetchMediaAsDataUrl = async (path, extraToken = '') => {
@@ -139,10 +76,12 @@ export const fetchMediaAsDataUrl = async (path, extraToken = '') => {
     const res = await axios.get(fullUrl, { responseType: 'arraybuffer' });
     const bytes = new Uint8Array(res.data);
     const contentType = (res.headers?.['content-type'] || '').toLowerCase();
-    const blob = await bytesToImageBlob(bytes, path, contentType);
-    return await blobToDataUrl(blob);
+    const mimeType =
+      detectStandardImageMime(bytes) ||
+      (contentType.startsWith('image/') ? contentType : 'image/jpeg');
+    return await blobToDataUrl(new Blob([bytes], { type: mimeType }));
   } catch (err) {
-    console.error('Error fetching media as data URL:', path, err);
+    console.error('Error fetching media as data URL:', path, extractAxiosErrorMessage(err));
     return null;
   }
 };
@@ -185,14 +124,21 @@ export const processDocToImage = async (path, extraToken = '') => {
       return { pages };
     }
 
-    const blob = await bytesToImageBlob(bytes, path, contentType);
+    const detectedMime = detectStandardImageMime(bytes);
+    if (!detectedMime) {
+      throw new Error(
+        'Server returned an unsupported or unconverted image format (expected JPG, PNG, or WebP).'
+      );
+    }
+
+    const blob = new Blob([bytes], { type: detectedMime });
     const dataUrl = await blobToDataUrl(blob);
 
     const img = new Image();
     img.src = dataUrl;
     await new Promise((resolve, reject) => {
       img.onload = resolve;
-      img.onerror = reject;
+      img.onerror = () => reject(new Error('Browser failed to decode image bytes'));
     });
 
     const canvas = document.createElement('canvas');
@@ -204,11 +150,8 @@ export const processDocToImage = async (path, extraToken = '') => {
     ctx.drawImage(img, 0, 0);
     return { pages: [{ data: canvas.toDataURL('image/jpeg', 0.9), type: 'JPEG' }] };
   } catch (err) {
-    console.error('Error processing document:', path, err);
-    const errMsg =
-      err?.message ||
-      (err?.type ? `Image decode error (${err.type})` : null) ||
-      'Unable to load document';
+    const errMsg = extractAxiosErrorMessage(err);
+    console.error('Error processing document:', path, errMsg);
     return { pages: null, error: errMsg };
   }
 };
@@ -276,7 +219,6 @@ export const generateEmployeePdf = async ({ element, employee, extraToken = '' }
         pdf.addImage(imgData, 'JPEG', marginX, cursorY, contentWidth, imgHeight);
         cursorY += imgHeight + 2;
       } else {
-        // Section is taller than a single page: start on a fresh page if needed and slice cleanly
         if (cursorY > marginY + 1) {
           pdf.addPage();
           cursorY = marginY;
@@ -346,7 +288,7 @@ export const generateEmployeePdf = async ({ element, employee, extraToken = '' }
         pdf.line(10, 18, 200, 18);
         pdf.setFontSize(11);
         pdf.setFont('helvetica', 'normal');
-        pdf.text(`Unable to embed preview (${result?.error || 'Protected or unreadable file'}).`, 10, 32);
+        pdf.text(`Unable to embed preview (${result?.error || 'Unreadable file'}).`, 10, 32);
         pdf.setFontSize(9);
         pdf.text(`File path: ${doc.path}`, 10, 40);
       }

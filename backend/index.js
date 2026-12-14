@@ -5,20 +5,34 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { execFile } = require('child_process');
 const db = require('./db');
 const nodemailer = require('nodemailer');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
+const {
+  detectFileFormat,
+  isHeicMimeOrExt,
+  convertHeicFileToJpeg,
+  processUploadedFiles,
+  cleanupUploadedFiles
+} = require('./heicConverter');
 
 const app = express();
 const port = process.env.PORT || 5018;
 const backupsDir = path.join(__dirname, 'backups');
+const uploadsDir = path.join(__dirname, 'uploads');
+const originalsDir = path.join(__dirname, 'uploads_originals');
 const envFilePath = path.join(__dirname, '.env');
 const envExamplePath = path.join(__dirname, '.env.example');
 
 if (!fs.existsSync(backupsDir)) {
   fs.mkdirSync(backupsDir, { recursive: true });
+}
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+if (!fs.existsSync(originalsDir)) {
+  fs.mkdirSync(originalsDir, { recursive: true });
 }
 
 app.use(cors());
@@ -427,62 +441,57 @@ app.post('/api/backups/restore-from-json', requireAuth, requireAdmin, async (req
 });
 
 const heicCacheDir = path.join(os.tmpdir(), 'hrm_heic_cache');
+const inFlightHeicConversions = new Map();
 
-const serveAuthorizedUpload = (req, res, filePath) => {
+const serveAuthorizedUpload = async (req, res, filePath) => {
   res.set('Access-Control-Allow-Origin', '*');
-  const ext = path.extname(filePath).toLowerCase();
-  const wantsJpeg = req.query.format === 'jpeg' && (ext === '.heic' || ext === '.heif');
-  if (!wantsJpeg) {
-    return res.sendFile(filePath);
-  }
 
-  // If the file on disk is already a standard JPEG/PNG despite a .heic extension, serve it directly
   try {
-    const fd = fs.openSync(filePath, 'r');
-    const header = Buffer.alloc(12);
-    fs.readSync(fd, header, 0, 12, 0);
-    fs.closeSync(fd);
-    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+    const detected = detectFileFormat(filePath);
+    const isHeic =
+      (detected && detected.format === 'heic') ||
+      (!detected && isHeicMimeOrExt('', filePath));
+
+    // If raw=1 is explicitly requested, download the untouched stored file
+    if (req.query.raw === '1') {
+      if (detected) res.type(detected.mime);
+      return res.sendFile(filePath);
+    }
+
+    // If the file is actually standard JPEG/PNG/WebP/PDF (even if named .heic), serve with real MIME
+    if (detected && detected.format !== 'heic') {
+      res.type(detected.mime);
+      return res.sendFile(filePath);
+    }
+
+    if (!isHeic) {
+      return res.sendFile(filePath);
+    }
+
+    const safeBase = path.basename(filePath).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const cachedJpg = path.join(heicCacheDir, `${safeBase}.jpg`);
+
+    const cachedFormat = fs.existsSync(cachedJpg) ? detectFileFormat(cachedJpg) : null;
+    if (cachedFormat && cachedFormat.format === 'jpeg') {
       res.type('image/jpeg');
-      return res.sendFile(filePath);
+      return res.sendFile(cachedJpg);
     }
-    if (header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47) {
-      res.type('image/png');
-      return res.sendFile(filePath);
+
+    let conversionPromise = inFlightHeicConversions.get(filePath);
+    if (!conversionPromise) {
+      conversionPromise = convertHeicFileToJpeg(filePath, cachedJpg).finally(() => {
+        inFlightHeicConversions.delete(filePath);
+      });
+      inFlightHeicConversions.set(filePath, conversionPromise);
     }
-  } catch (e) {}
 
-  const safeBase = path.basename(filePath).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const itemCacheDir = path.join(heicCacheDir, safeBase);
-  const outJpg = path.join(itemCacheDir, 'out.jpg');
-
-  const findCachedJpg = () => {
-    if (fs.existsSync(outJpg)) return outJpg;
-    if (fs.existsSync(itemCacheDir)) {
-      const jpgs = fs.readdirSync(itemCacheDir).filter((f) => f.toLowerCase().endsWith('.jpg'));
-      if (jpgs.length > 0) return path.join(itemCacheDir, jpgs[0]);
-    }
-    return null;
-  };
-
-  const cached = findCachedJpg();
-  if (cached) {
+    await conversionPromise;
     res.type('image/jpeg');
-    return res.sendFile(cached);
+    return res.sendFile(cachedJpg);
+  } catch (err) {
+    console.error('Error serving upload:', filePath, err.message);
+    return res.status(422).json({ error: err.message || 'Unable to process HEIC document preview' });
   }
-
-  fs.mkdirSync(itemCacheDir, { recursive: true });
-  execFile('heif-convert', ['-q', '90', filePath, outJpg], (convErr) => {
-    if (!convErr) {
-      const produced = findCachedJpg();
-      if (produced) {
-        res.type('image/jpeg');
-        return res.sendFile(produced);
-      }
-    }
-    // Fallback to original file if heif-convert is unavailable (e.g. local Windows dev)
-    return res.sendFile(filePath);
-  });
 };
 
 app.get('/uploads/:filename', (req, res) => {
@@ -671,16 +680,39 @@ function requireAuth(req, res, next) {
   });
 }
 
-// Multer Storage
+// Multer Storage & Upload Validation / HEIC Conversion Pipeline
+const ALLOWED_UPLOAD_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf', '.heic', '.heif']);
+const ALLOWED_UPLOAD_MIMES = new Set([
+  'image/jpeg', 'image/jpg', 'image/png', 'image/webp',
+  'image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence',
+  'application/pdf', 'application/octet-stream'
+]);
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, 'uploads/');
+    cb(null, uploadsDir);
   },
   filename: (req, file, cb) => {
-    cb(null, Date.now() + path.extname(file.originalname));
+    const ext = path.extname(file.originalname || '').toLowerCase() || '.bin';
+    const uniqueSuffix = crypto.randomBytes(2).toString('hex');
+    cb(null, `${Date.now()}_${uniqueSuffix}${ext}`);
   }
 });
-const upload = multer({ storage }).fields([
+
+const fileFilter = (req, file, cb) => {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const mime = (file.mimetype || '').toLowerCase();
+  if (ALLOWED_UPLOAD_EXTENSIONS.has(ext) || ALLOWED_UPLOAD_MIMES.has(mime)) {
+    return cb(null, true);
+  }
+  return cb(new Error(`Unsupported file type "${file.originalname}". Allowed formats: JPG, PNG, WebP, HEIC, PDF.`));
+};
+
+const upload = multer({
+  storage,
+  fileFilter,
+  limits: { fileSize: 25 * 1024 * 1024 }
+}).fields([
   { name: 'photo', maxCount: 1 },
   { name: 'bank_passbook', maxCount: 1 },
   { name: 'bank_passbook_back', maxCount: 1 },
@@ -692,6 +724,24 @@ const upload = multer({ storage }).fields([
   { name: 'educational_certificate_back', maxCount: 1 },
   { name: 'resume', maxCount: 1 }
 ]);
+
+const handleUpload = (req, res, next) => {
+  upload(req, res, async (multerErr) => {
+    if (multerErr) {
+      cleanupUploadedFiles(req.files);
+      return res.status(400).json({ error: multerErr.message || 'File upload validation failed.' });
+    }
+    try {
+      await processUploadedFiles(req.files, { uploadsDir, originalsDir });
+      next();
+    } catch (convErr) {
+      cleanupUploadedFiles(req.files);
+      return res.status(convErr.statusCode || 400).json({
+        error: convErr.message || 'Failed to process uploaded documents.'
+      });
+    }
+  });
+};
 
 const buildEmployeeUpdate = (data, files, employeeId, isPublicEdit = false, existingEmployee = {}) => {
   // If editing via public link, do not allow modifying sensitive organizational fields
@@ -786,7 +836,7 @@ app.get('/api/employees/:id', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/employees', upload, async (req, res) => {
+app.post('/api/employees', handleUpload, async (req, res) => {
   const data = req.body;
   const files = req.files || {};
 
@@ -867,12 +917,14 @@ app.post('/api/employees', upload, async (req, res) => {
       db.get('SELECT id FROM invitations WHERE token = ? AND status = "pending" AND (type IS NULL OR type = "onboarding") AND (expires_at IS NULL OR expires_at > datetime("now"))', [data.onboarding_token], (err, row) => {
         if (err || !row) {
           db.run('ROLLBACK');
+          cleanupUploadedFiles(files);
           return res.status(403).json({ error: 'Invalid or already used invitation token.' });
         }
 
         db.run(query, params, function (err) {
           if (err) {
             db.run('ROLLBACK');
+            cleanupUploadedFiles(files);
             return res.status(500).json({ error: err.message });
           }
 
@@ -894,9 +946,15 @@ app.post('/api/employees', upload, async (req, res) => {
     });
   } else {
     // Normal Admin direct creation
+    if (!req.headers.authorization && !req.query.token && !req.headers['x-access-token']) {
+      cleanupUploadedFiles(files);
+    }
     requireAuth(req, res, () => {
       db.run(query, params, function (err) {
-        if (err) return res.status(500).json({ error: err.message });
+        if (err) {
+          cleanupUploadedFiles(files);
+          return res.status(500).json({ error: err.message });
+        }
         sendOnboardingEmail({ ...data, id: this.lastID });
         res.json({ id: this.lastID, ...data, photo_path });
       });
@@ -1016,7 +1074,7 @@ app.post('/api/employees/bulk', requireAuth, async (req, res) => {
   });
 });
 
-app.put('/api/employees/:id', requireAuth, upload, (req, res) => {
+app.put('/api/employees/:id', requireAuth, handleUpload, (req, res) => {
   const data = req.body;
   const files = req.files || {};
   const { query, params } = buildEmployeeUpdate(data, files, req.params.id);
@@ -1312,7 +1370,7 @@ app.get('/api/employee-edit-invitations/verify/:token', (req, res) => {
   });
 });
 
-app.put('/api/employee-edit-invitations/:token', upload, (req, res) => {
+app.put('/api/employee-edit-invitations/:token', handleUpload, (req, res) => {
   const data = req.body;
   const files = req.files || {};
 
@@ -1325,6 +1383,7 @@ app.put('/api/employee-edit-invitations/:token', upload, (req, res) => {
       (err, invitation) => {
         if (err || !invitation) {
           db.run('ROLLBACK');
+          cleanupUploadedFiles(files);
           return res.status(403).json({ error: 'Invalid or already used employee edit link.' });
         }
 
@@ -1333,6 +1392,7 @@ app.put('/api/employee-edit-invitations/:token', upload, (req, res) => {
         db.run(query, params, function (err) {
           if (err) {
             db.run('ROLLBACK');
+            cleanupUploadedFiles(files);
             return res.status(500).json({ error: err.message });
           }
 
