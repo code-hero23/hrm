@@ -26,35 +26,110 @@ const ensurePdfJs = async () => {
   });
 };
 
-const ensureHeic2Any = async () => {
-  if (window.heic2any) return;
-  const script = document.createElement('script');
-  script.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
-  document.head.appendChild(script);
-  await new Promise((resolve, reject) => {
-    script.onload = resolve;
-    script.onerror = reject;
-  });
+const ensureHeicDecoder = async () => {
+  if (!window.HeicTo) {
+    try {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/heic-to@1.6.7/dist/iife/heic-to.js';
+      document.head.appendChild(script);
+      await new Promise((resolve, reject) => {
+        script.onload = resolve;
+        script.onerror = reject;
+      });
+    } catch (e) {
+      console.warn('heic-to CDN load failed, will try fallback:', e);
+    }
+  }
+  if (!window.HeicTo && !window.heic2any) {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+    document.head.appendChild(script);
+    await new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = reject;
+    });
+  }
+};
+
+const detectStandardImageMime = (bytes) => {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
 };
 
 const isHeicBytes = (bytes, path, contentType) => {
-  const lowerPath = path.toLowerCase();
-  if (
-    lowerPath.endsWith('.heic') ||
-    lowerPath.endsWith('.heif') ||
-    contentType.includes('heic') ||
-    contentType.includes('heif')
-  ) {
-    return true;
+  // Never treat actual JPEG/PNG/WebP bytes as HEIC even if filename ends with .heic
+  if (detectStandardImageMime(bytes)) {
+    return false;
   }
   // Check ISO BMFF 'ftypheic' / 'ftypheix' / 'ftypmif1' signature
   if (bytes.length >= 12) {
-    const brand = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11]);
+    const brand = String.fromCharCode(
+      bytes[4], bytes[5], bytes[6], bytes[7],
+      bytes[8], bytes[9], bytes[10], bytes[11]
+    );
     if (brand.startsWith('ftyphei') || brand.startsWith('ftypmif1') || brand.startsWith('ftypmsf1')) {
       return true;
     }
   }
-  return false;
+  const lowerPath = path.toLowerCase();
+  return (
+    lowerPath.endsWith('.heic') ||
+    lowerPath.endsWith('.heif') ||
+    contentType.includes('heic') ||
+    contentType.includes('heif')
+  );
+};
+
+const bytesToImageBlob = async (bytes, path, contentType) => {
+  const standardMime = detectStandardImageMime(bytes);
+  if (standardMime) {
+    return new Blob([bytes], { type: standardMime });
+  }
+  if (isHeicBytes(bytes, path, contentType)) {
+    await ensureHeicDecoder();
+    const rawBlob = new Blob([bytes], { type: 'image/heic' });
+    if (window.HeicTo?.heicTo) {
+      return await window.HeicTo.heicTo({
+        blob: rawBlob,
+        type: 'image/jpeg',
+        quality: 0.9
+      });
+    }
+    if (window.heic2any) {
+      const converted = await window.heic2any({
+        blob: rawBlob,
+        toType: 'image/jpeg',
+        quality: 0.9
+      });
+      return Array.isArray(converted) ? converted[0] : converted;
+    }
+  }
+  const mimeType = contentType.startsWith('image/') ? contentType : 'image/jpeg';
+  return new Blob([bytes], { type: mimeType });
 };
 
 export const fetchMediaAsDataUrl = async (path, extraToken = '') => {
@@ -64,19 +139,7 @@ export const fetchMediaAsDataUrl = async (path, extraToken = '') => {
     const res = await axios.get(fullUrl, { responseType: 'arraybuffer' });
     const bytes = new Uint8Array(res.data);
     const contentType = (res.headers?.['content-type'] || '').toLowerCase();
-    let blob;
-    if (isHeicBytes(bytes, path, contentType)) {
-      await ensureHeic2Any();
-      const converted = await window.heic2any({
-        blob: new Blob([bytes], { type: 'image/heic' }),
-        toType: 'image/jpeg',
-        quality: 0.9
-      });
-      blob = Array.isArray(converted) ? converted[0] : converted;
-    } else {
-      const mimeType = contentType.startsWith('image/') ? contentType : 'image/jpeg';
-      blob = new Blob([bytes], { type: mimeType });
-    }
+    const blob = await bytesToImageBlob(bytes, path, contentType);
     return await blobToDataUrl(blob);
   } catch (err) {
     console.error('Error fetching media as data URL:', path, err);
@@ -122,19 +185,7 @@ export const processDocToImage = async (path, extraToken = '') => {
       return { pages };
     }
 
-    let blob;
-    if (isHeicBytes(bytes, path, contentType)) {
-      await ensureHeic2Any();
-      const converted = await window.heic2any({
-        blob: new Blob([bytes], { type: 'image/heic' }),
-        toType: 'image/jpeg',
-        quality: 0.9
-      });
-      blob = Array.isArray(converted) ? converted[0] : converted;
-    } else {
-      const mimeType = contentType.startsWith('image/') ? contentType : 'image/jpeg';
-      blob = new Blob([bytes], { type: mimeType });
-    }
+    const blob = await bytesToImageBlob(bytes, path, contentType);
     const dataUrl = await blobToDataUrl(blob);
 
     const img = new Image();
