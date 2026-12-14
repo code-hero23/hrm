@@ -19,11 +19,19 @@ export const getMediaUrl = (path, extraToken = '') => {
     return path;
   }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const base = `${API_BASE_URL || ''}${normalizedPath}`;
+  let url = `${API_BASE_URL || ''}${normalizedPath}`;
+  const params = [];
   const token = extraToken || getAuthToken();
-  if (!token) return base;
-  const separator = base.includes('?') ? '&' : '?';
-  return `${base}${separator}token=${encodeURIComponent(token)}`;
+  if (token) {
+    params.push(`token=${encodeURIComponent(token)}`);
+  }
+  const lower = normalizedPath.toLowerCase();
+  if (lower.endsWith('.heic') || lower.endsWith('.heif')) {
+    params.push('format=jpeg');
+  }
+  if (params.length === 0) return url;
+  const separator = url.includes('?') ? '&' : '?';
+  return `${url}${separator}${params.join('&')}`;
 };
 
 export default API_BASE_URL;

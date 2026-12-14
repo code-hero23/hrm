@@ -30,7 +30,7 @@ const ensureHeicDecoder = async () => {
   if (!window.HeicTo) {
     try {
       const script = document.createElement('script');
-      script.src = 'https://cdn.jsdelivr.net/npm/heic-to@1.6.7/dist/iife/heic-to.js';
+      script.src = 'https://cdn.jsdelivr.net/npm/heic-to@1.5.2/dist/iife/heic-to.js';
       document.head.appendChild(script);
       await new Promise((resolve, reject) => {
         script.onload = resolve;
@@ -205,7 +205,11 @@ export const processDocToImage = async (path, extraToken = '') => {
     return { pages: [{ data: canvas.toDataURL('image/jpeg', 0.9), type: 'JPEG' }] };
   } catch (err) {
     console.error('Error processing document:', path, err);
-    return { pages: null, error: err?.message || 'Unable to load document' };
+    const errMsg =
+      err?.message ||
+      (err?.type ? `Image decode error (${err.type})` : null) ||
+      'Unable to load document';
+    return { pages: null, error: errMsg };
   }
 };
 

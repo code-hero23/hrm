@@ -4,6 +4,8 @@ const bodyParser = require('body-parser');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { execFile } = require('child_process');
 const db = require('./db');
 const nodemailer = require('nodemailer');
 const bcrypt = require('bcrypt');
@@ -424,6 +426,65 @@ app.post('/api/backups/restore-from-json', requireAuth, requireAdmin, async (req
   }
 });
 
+const heicCacheDir = path.join(os.tmpdir(), 'hrm_heic_cache');
+
+const serveAuthorizedUpload = (req, res, filePath) => {
+  res.set('Access-Control-Allow-Origin', '*');
+  const ext = path.extname(filePath).toLowerCase();
+  const wantsJpeg = req.query.format === 'jpeg' && (ext === '.heic' || ext === '.heif');
+  if (!wantsJpeg) {
+    return res.sendFile(filePath);
+  }
+
+  // If the file on disk is already a standard JPEG/PNG despite a .heic extension, serve it directly
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(12);
+    fs.readSync(fd, header, 0, 12, 0);
+    fs.closeSync(fd);
+    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+      res.type('image/jpeg');
+      return res.sendFile(filePath);
+    }
+    if (header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47) {
+      res.type('image/png');
+      return res.sendFile(filePath);
+    }
+  } catch (e) {}
+
+  const safeBase = path.basename(filePath).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const itemCacheDir = path.join(heicCacheDir, safeBase);
+  const outJpg = path.join(itemCacheDir, 'out.jpg');
+
+  const findCachedJpg = () => {
+    if (fs.existsSync(outJpg)) return outJpg;
+    if (fs.existsSync(itemCacheDir)) {
+      const jpgs = fs.readdirSync(itemCacheDir).filter((f) => f.toLowerCase().endsWith('.jpg'));
+      if (jpgs.length > 0) return path.join(itemCacheDir, jpgs[0]);
+    }
+    return null;
+  };
+
+  const cached = findCachedJpg();
+  if (cached) {
+    res.type('image/jpeg');
+    return res.sendFile(cached);
+  }
+
+  fs.mkdirSync(itemCacheDir, { recursive: true });
+  execFile('heif-convert', ['-q', '90', filePath, outJpg], (convErr) => {
+    if (!convErr) {
+      const produced = findCachedJpg();
+      if (produced) {
+        res.type('image/jpeg');
+        return res.sendFile(produced);
+      }
+    }
+    // Fallback to original file if heif-convert is unavailable (e.g. local Windows dev)
+    return res.sendFile(filePath);
+  });
+};
+
 app.get('/uploads/:filename', (req, res) => {
   const filename = path.basename(req.params.filename);
   const filePath = path.join(__dirname, 'uploads', filename);
@@ -442,8 +503,7 @@ app.get('/uploads/:filename', (req, res) => {
   if (token) {
     const sessionPayload = verifySessionToken(token);
     if (sessionPayload && sessionPayload.id) {
-      res.set('Access-Control-Allow-Origin', '*');
-      return res.sendFile(filePath);
+      return serveAuthorizedUpload(req, res, filePath);
     }
   }
 
@@ -471,8 +531,7 @@ app.get('/uploads/:filename', (req, res) => {
     const params = [candidateToken, ...Array(10).fill(filename)];
     return db.get(query, params, (err, row) => {
       if (!err && row) {
-        res.set('Access-Control-Allow-Origin', '*');
-        return res.sendFile(filePath);
+        return serveAuthorizedUpload(req, res, filePath);
       }
       return res.status(401).json({ error: 'Authentication required to view document.' });
     });

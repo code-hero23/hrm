@@ -1,8 +1,8 @@
 # Use Node.js LTS
 FROM node:20-slim
 
-# Install build dependencies for native modules (like sqlite3)
-RUN apt-get update && apt-get install -y python3 make g++ && rm -rf /var/lib/apt/lists/*
+# Install build dependencies for native modules (sqlite3) and libheif-examples for HEIC->JPEG conversion
+RUN apt-get update && apt-get install -y python3 make g++ libheif-examples && rm -rf /var/lib/apt/lists/*
 
 # Create app directory
 WORKDIR /usr/src/app
