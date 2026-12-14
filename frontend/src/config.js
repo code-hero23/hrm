@@ -15,7 +15,11 @@ export const getAuthToken = () => {
 
 export const getMediaUrl = (path, extraToken = '') => {
   if (!path) return '';
-  const base = `${API_BASE_URL || ''}${path}`;
+  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('data:')) {
+    return path;
+  }
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base = `${API_BASE_URL || ''}${normalizedPath}`;
   const token = extraToken || getAuthToken();
   if (!token) return base;
   const separator = base.includes('?') ? '&' : '?';

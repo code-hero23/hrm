@@ -57,7 +57,8 @@ export const processDocToImage = async (path, extraToken = '') => {
 
     if (isPdf) {
       await ensurePdfJs();
-      const loadingTask = window.pdfjsLib.getDocument({ data: bytes });
+      // disableWorker avoids cross-origin Worker SecurityError from CDN
+      const loadingTask = window.pdfjsLib.getDocument({ data: bytes, disableWorker: true });
       const pdf = await loadingTask.promise;
       const pages = [];
 
@@ -72,7 +73,7 @@ export const processDocToImage = async (path, extraToken = '') => {
         await page.render({ canvasContext: context, viewport }).promise;
         pages.push({ data: canvas.toDataURL('image/jpeg', 0.9), type: 'JPEG' });
       }
-      return pages;
+      return { pages };
     }
 
     const mimeType = contentType.startsWith('image/') ? contentType : 'image/jpeg';
@@ -93,10 +94,10 @@ export const processDocToImage = async (path, extraToken = '') => {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0);
-    return [{ data: canvas.toDataURL('image/jpeg', 0.9), type: 'JPEG' }];
+    return { pages: [{ data: canvas.toDataURL('image/jpeg', 0.9), type: 'JPEG' }] };
   } catch (err) {
     console.error('Error processing document:', path, err);
-    return null;
+    return { pages: null, error: err?.message || 'Unable to load document' };
   }
 };
 
@@ -197,8 +198,9 @@ export const generateEmployeePdf = async ({ element, employee, extraToken = '' }
     ].filter((d) => d.path);
 
     for (const doc of docsToAppend) {
-      const pages = await processDocToImage(doc.path, extraToken);
-      if (pages && Array.isArray(pages)) {
+      const result = await processDocToImage(doc.path, extraToken);
+      const pages = result?.pages;
+      if (pages && Array.isArray(pages) && pages.length > 0) {
         pages.forEach((pageData, index) => {
           pdf.addPage();
           pdf.setFontSize(14);
@@ -223,6 +225,18 @@ export const generateEmployeePdf = async ({ element, employee, extraToken = '' }
 
           pdf.addImage(pageData.data, pageData.type, dx, dy, dw, dh);
         });
+      } else {
+        pdf.addPage();
+        pdf.setFontSize(14);
+        pdf.setFont('helvetica', 'bold');
+        pdf.text(`DOCUMENT PROOF: ${doc.label}`, 10, 15);
+        pdf.setDrawColor(200, 200, 200);
+        pdf.line(10, 18, 200, 18);
+        pdf.setFontSize(11);
+        pdf.setFont('helvetica', 'normal');
+        pdf.text(`Unable to embed preview (${result?.error || 'Protected or unreadable file'}).`, 10, 32);
+        pdf.setFontSize(9);
+        pdf.text(`File path: ${doc.path}`, 10, 40);
       }
     }
 
