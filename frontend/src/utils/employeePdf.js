@@ -26,12 +26,58 @@ const ensurePdfJs = async () => {
   });
 };
 
+const ensureHeic2Any = async () => {
+  if (window.heic2any) return;
+  const script = document.createElement('script');
+  script.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+  document.head.appendChild(script);
+  await new Promise((resolve, reject) => {
+    script.onload = resolve;
+    script.onerror = reject;
+  });
+};
+
+const isHeicBytes = (bytes, path, contentType) => {
+  const lowerPath = path.toLowerCase();
+  if (
+    lowerPath.endsWith('.heic') ||
+    lowerPath.endsWith('.heif') ||
+    contentType.includes('heic') ||
+    contentType.includes('heif')
+  ) {
+    return true;
+  }
+  // Check ISO BMFF 'ftypheic' / 'ftypheix' / 'ftypmif1' signature
+  if (bytes.length >= 12) {
+    const brand = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11]);
+    if (brand.startsWith('ftyphei') || brand.startsWith('ftypmif1') || brand.startsWith('ftypmsf1')) {
+      return true;
+    }
+  }
+  return false;
+};
+
 export const fetchMediaAsDataUrl = async (path, extraToken = '') => {
   if (!path) return null;
   try {
     const fullUrl = getMediaUrl(path, extraToken);
-    const res = await axios.get(fullUrl, { responseType: 'blob' });
-    return await blobToDataUrl(res.data);
+    const res = await axios.get(fullUrl, { responseType: 'arraybuffer' });
+    const bytes = new Uint8Array(res.data);
+    const contentType = (res.headers?.['content-type'] || '').toLowerCase();
+    let blob;
+    if (isHeicBytes(bytes, path, contentType)) {
+      await ensureHeic2Any();
+      const converted = await window.heic2any({
+        blob: new Blob([bytes], { type: 'image/heic' }),
+        toType: 'image/jpeg',
+        quality: 0.9
+      });
+      blob = Array.isArray(converted) ? converted[0] : converted;
+    } else {
+      const mimeType = contentType.startsWith('image/') ? contentType : 'image/jpeg';
+      blob = new Blob([bytes], { type: mimeType });
+    }
+    return await blobToDataUrl(blob);
   } catch (err) {
     console.error('Error fetching media as data URL:', path, err);
     return null;
@@ -76,8 +122,19 @@ export const processDocToImage = async (path, extraToken = '') => {
       return { pages };
     }
 
-    const mimeType = contentType.startsWith('image/') ? contentType : 'image/jpeg';
-    const blob = new Blob([bytes], { type: mimeType });
+    let blob;
+    if (isHeicBytes(bytes, path, contentType)) {
+      await ensureHeic2Any();
+      const converted = await window.heic2any({
+        blob: new Blob([bytes], { type: 'image/heic' }),
+        toType: 'image/jpeg',
+        quality: 0.9
+      });
+      blob = Array.isArray(converted) ? converted[0] : converted;
+    } else {
+      const mimeType = contentType.startsWith('image/') ? contentType : 'image/jpeg';
+      blob = new Blob([bytes], { type: mimeType });
+    }
     const dataUrl = await blobToDataUrl(blob);
 
     const img = new Image();
