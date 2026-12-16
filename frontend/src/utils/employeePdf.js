@@ -181,7 +181,7 @@ export const generateEmployeePdf = async ({ element, employee, extraToken = '' }
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pdfHeight = pdf.internal.pageSize.getHeight();
     const marginX = 8;
-    const marginY = 10;
+    const marginY = 7;
     const contentWidth = pdfWidth - marginX * 2;
     const maxPageContentHeight = pdfHeight - marginY * 2;
 
@@ -217,7 +217,7 @@ export const generateEmployeePdf = async ({ element, employee, extraToken = '' }
           cursorY = marginY;
         }
         pdf.addImage(imgData, 'JPEG', marginX, cursorY, contentWidth, imgHeight);
-        cursorY += imgHeight + 2;
+        cursorY += imgHeight + 1.5;
       } else {
         if (cursorY > marginY + 1) {
           pdf.addPage();
@@ -238,7 +238,7 @@ export const generateEmployeePdf = async ({ element, employee, extraToken = '' }
       }
     }
 
-    // Append all uploaded document proofs sequentially
+    // Append all uploaded document proofs with smart multi-proof packing
     const docsToAppend = [
       { label: 'PAN CARD (FRONT)', path: employee.pan_card_path },
       { label: 'PAN CARD (BACK)', path: employee.pan_card_back_path },
@@ -251,46 +251,64 @@ export const generateEmployeePdf = async ({ element, employee, extraToken = '' }
       { label: 'RESUME / CV', path: employee.resume_path }
     ].filter((d) => d.path);
 
+    let proofCursorY = pdfHeight; // Start proof documents cleanly on a new page
+
+    const ensureProofSpace = (neededHeight) => {
+      if (proofCursorY + neededHeight > pdfHeight - marginY) {
+        pdf.addPage();
+        proofCursorY = marginY;
+      }
+    };
+
+    const maxProofWidth = pdfWidth - 16;
+    const halfPageImgMaxHeight = (pdfHeight - marginY * 2 - 24) / 2;
+
     for (const doc of docsToAppend) {
       const result = await processDocToImage(doc.path, extraToken);
       const pages = result?.pages;
       if (pages && Array.isArray(pages) && pages.length > 0) {
         pages.forEach((pageData, index) => {
-          pdf.addPage();
-          pdf.setFontSize(14);
-          pdf.setFont('helvetica', 'bold');
           const title =
             pages.length > 1
               ? `DOCUMENT PROOF: ${doc.label} (Page ${index + 1})`
               : `DOCUMENT PROOF: ${doc.label}`;
-          pdf.text(title, 10, 15);
-          pdf.setDrawColor(200, 200, 200);
-          pdf.line(10, 18, 200, 18);
 
           const imgProps = pdf.getImageProperties(pageData.data);
-          const ratio = Math.min(
-            (pdfWidth - 20) / imgProps.width,
-            (pdfHeight - 40) / imgProps.height
-          );
+          const isLandscape = imgProps.width > imgProps.height * 1.15;
+          const heightCap =
+            isLandscape && pages.length === 1 ? halfPageImgMaxHeight : pdfHeight - marginY * 2 - 14;
+          const ratio = Math.min(maxProofWidth / imgProps.width, heightCap / imgProps.height);
           const dw = imgProps.width * ratio;
           const dh = imgProps.height * ratio;
-          const dx = (pdfWidth - dw) / 2;
-          const dy = 30;
+          const headerH = 9;
+          const blockH = headerH + dh + 5;
 
-          pdf.addImage(pageData.data, pageData.type, dx, dy, dw, dh);
+          ensureProofSpace(blockH);
+
+          pdf.setFontSize(11);
+          pdf.setFont('helvetica', 'bold');
+          pdf.text(title, 8, proofCursorY + 4);
+          pdf.setDrawColor(210, 210, 210);
+          pdf.line(8, proofCursorY + 6.5, pdfWidth - 8, proofCursorY + 6.5);
+
+          const dx = (pdfWidth - dw) / 2;
+          pdf.addImage(pageData.data, pageData.type, dx, proofCursorY + headerH, dw, dh);
+          proofCursorY += blockH;
         });
       } else {
-        pdf.addPage();
-        pdf.setFontSize(14);
-        pdf.setFont('helvetica', 'bold');
-        pdf.text(`DOCUMENT PROOF: ${doc.label}`, 10, 15);
-        pdf.setDrawColor(200, 200, 200);
-        pdf.line(10, 18, 200, 18);
+        const blockH = 26;
+        ensureProofSpace(blockH);
         pdf.setFontSize(11);
+        pdf.setFont('helvetica', 'bold');
+        pdf.text(`DOCUMENT PROOF: ${doc.label}`, 8, proofCursorY + 4);
+        pdf.setDrawColor(210, 210, 210);
+        pdf.line(8, proofCursorY + 6.5, pdfWidth - 8, proofCursorY + 6.5);
+        pdf.setFontSize(9.5);
         pdf.setFont('helvetica', 'normal');
-        pdf.text(`Unable to embed preview (${result?.error || 'Unreadable file'}).`, 10, 32);
-        pdf.setFontSize(9);
-        pdf.text(`File path: ${doc.path}`, 10, 40);
+        pdf.text(`Unable to embed preview (${result?.error || 'Unreadable file'}).`, 8, proofCursorY + 14);
+        pdf.setFontSize(8);
+        pdf.text(`File path: ${doc.path}`, 8, proofCursorY + 20);
+        proofCursorY += blockH;
       }
     }
 
